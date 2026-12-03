@@ -107,9 +107,11 @@ def ingest_file(filename: str, file_bytes: bytes, uploader: str = "unknown"):
             "created_at": created_at
         })
 
-    # Generate embeddings and persist in Chroma
-    embeddings = embedder.encode(texts, show_progress_bar=False, convert_to_numpy=True)
-    collection.add(
+    # Generate normalized embeddings and persist in Chroma
+    embeddings = embedder.encode(
+        texts, show_progress_bar=False, convert_to_numpy=True, normalize_embeddings=True
+    )
+    collection.upsert(
         ids=doc_ids,
         documents=texts,
         metadatas=metadatas,
