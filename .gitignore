@@ -1,0 +1,26 @@
+# Environments & Secrets
+.env
+.venv/
+venv/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Runtime & VectorDB storage
+chroma_db/
+encrypted_files/
+
+# Evaluation temporary artifacts
+eval/chroma_eval_db/
+eval/.tmp_encrypted/
+eval/__pycache__/
+eval/results_smoke.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
