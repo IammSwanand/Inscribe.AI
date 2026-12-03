@@ -1,0 +1,42 @@
+--- PAGE 1 ---
+MUTUAL NON-DISCLOSURE AGREEMENT
+This Mutual Non-Disclosure Agreement ("Agreement") is entered into as of January 15, 2024 ("Effective Date"), by and between Acme Corporation, a Delaware corporation having its principal place of business at 100 Innovation Way, Wilmington, DE 19801 ("Acme"), and Beta LLC, a California limited liability company having its principal place of business at 500 Silicon Vista, San Jose, CA 95110 ("Beta").
+
+1. PURPOSE
+The parties wish to explore a potential business partnership regarding artificial intelligence software integration ("Purpose"), and in connection with this Purpose, each party may disclose Confidential Information to the other party.
+
+2. DEFINITION OF CONFIDENTIAL INFORMATION
+"Confidential Information" means any proprietary information, technical data, trade secrets, know-how, software code, customer lists, and financial figures disclosed by one party ("Disclosing Party") to the other party ("Receiving Party"), whether orally or in writing, that is designated as confidential or that reasonably should be understood to be confidential given the nature of the information and the circumstances of disclosure.
+
+3. EXCLUSIONS FROM CONFIDENTIALITY
+Confidential Information does not include information that:
+(a) is or becomes publicly known through no breach of this Agreement by the Receiving Party;
+(b) was already in the rightful possession of the Receiving Party prior to disclosure without confidentiality restrictions;
+(c) is independently developed by the Receiving Party without reference to or reliance upon the Disclosing Party's Confidential Information; or
+(d) is rightfully received from a third party without duty of confidentiality.
+
+--- PAGE 2 ---
+4. OBLIGATIONS OF RECEIVING PARTY
+The Receiving Party agrees to:
+(a) protect the Disclosing Party's Confidential Information with the same degree of care it uses for its own confidential materials of like importance, but in no event less than reasonable care;
+(b) restrict disclosure of Confidential Information solely to its employees, officers, contractors, and legal advisors who have a strict need-to-know for the Purpose and who are bound by written confidentiality obligations at least as restrictive as this Agreement; and
+(c) not use any Confidential Information for any purpose outside the scope of the Purpose without prior written authorization.
+
+5. PERMITTED COMPELLED DISCLOSURES
+If the Receiving Party is legally compelled by court order, subpoena, or administrative agency to disclose Confidential Information, it shall provide prompt written notice to the Disclosing Party (to the extent legally permissible) so that the Disclosing Party may seek a protective order or other appropriate remedy.
+
+6. TERM AND TERMINATION
+This Agreement shall remain in effect for a term of three (3) years from the Effective Date, unless terminated earlier by either party upon thirty (30) days' prior written notice. The confidentiality obligations under Section 4 shall survive termination and endure for a period of five (5) years following disclosure of the relevant Confidential Information, except for trade secrets, which shall remain protected indefinitely.
+
+--- PAGE 3 ---
+7. RETURN OR DESTRUCTION OF MATERIALS
+Upon written request of the Disclosing Party, the Receiving Party shall promptly return or certify the permanent destruction of all copies, extracts, and summaries of Confidential Information within fourteen (14) calendar days.
+
+8. REMEDIES AND LIQUIDATED DAMAGES
+The parties acknowledge that unauthorized disclosure or use of Confidential Information will cause irreparable injury for which monetary damages alone would be inadequate. Consequently, the Disclosing Party shall be entitled to seek injunctive relief without posting a bond. In the event of a willful and intentional breach involving trade secret exfiltration, the breaching party agrees to pay liquidated damages of $250,000 per violation, in addition to reasonable attorney fees.
+
+9. GOVERNING LAW AND DISPUTE RESOLUTION
+This Agreement shall be governed by and construed in accordance with the laws of the State of Delaware, without regard to its conflict of law principles. Any dispute arising under or relating to this Agreement shall be resolved exclusively in the Court of Chancery of the State of Delaware located in New Castle County.
+
+10. MISCELLANEOUS
+This Agreement represents the entire understanding between the parties with respect to the subject matter hereof and supersedes all prior oral or written negotiations. Amendments must be in writing and signed by authorized representatives of both Acme and Beta.

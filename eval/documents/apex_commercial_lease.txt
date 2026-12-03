@@ -1,0 +1,46 @@
+--- PAGE 1 ---
+COMMERCIAL LEASE AGREEMENT
+This Commercial Lease Agreement ("Lease") is executed on June 1, 2023, by and between Apex Realty Holdings LLC ("Landlord"), a Texas limited liability company, and Nexus Dynamics Inc. ("Tenant"), a Delaware corporation.
+
+1. LEASED PREMISES
+Landlord leases to Tenant and Tenant leases from Landlord the real property located at Suite 400, 1200 Technology Plaza, Austin, Travis County, Texas 78759, comprising approximately 6,500 rentable square feet ("Premises").
+
+2. TERM AND COMMENCEMENT
+The term of this Lease shall be sixty (60) months, commencing on July 1, 2023 ("Commencement Date"), and expiring on June 30, 2028, unless earlier terminated pursuant to the terms herein. Tenant has an option to renew for one (1) additional period of thirty-six (36) months upon giving written notice at least one hundred eighty (180) days prior to the expiration date.
+
+3. BASE RENT AND ADJUSTMENTS
+(a) Tenant shall pay Base Rent in equal monthly installments due on the first (1st) day of each calendar month as follows:
+    - Months 1 to 12: $16,250 per month ($30.00/sq.ft/year)
+    - Months 13 to 24: $17,062 per month ($31.50/sq.ft/year)
+    - Months 25 to 36: $17,915 per month ($33.07/sq.ft/year)
+    - Months 37 to 48: $18,811 per month ($34.73/sq.ft/year)
+    - Months 49 to 60: $19,751 per month ($36.46/sq.ft/year)
+(b) A late charge equal to five percent (5%) of the overdue installment shall be assessed on any payment received more than ten (10) calendar days past the due date.
+
+--- PAGE 2 ---
+4. SECURITY DEPOSIT
+Upon lease signing, Tenant shall deposit with Landlord the sum of $32,500 ("Security Deposit"). The Security Deposit shall be held without interest and may be applied by Landlord to cure any Tenant default. Any unused portion shall be returned to Tenant within thirty (30) days after complete surrender of the Premises.
+
+5. PERMITTED USE AND RESTRICTIONS
+The Premises shall be used solely for general corporate offices, software engineering, and administrative functions, and for no other purpose without Landlord's prior written consent. Tenant shall not store hazardous chemicals or emit noxious fumes or excessive vibrations.
+
+6. MAINTENANCE, UTILITIES, AND REPAIRS
+(a) Tenant shall be responsible for routine interior cleaning, maintenance of fixtures, and all electricity, internet, and interior janitorial charges.
+(b) Landlord shall maintain the structural components, roof, exterior walls, foundations, common elevators, and central heating, ventilation, and air conditioning (HVAC) systems.
+
+--- PAGE 3 ---
+7. INSURANCE AND INDEMNITY
+Tenant shall maintain Commercial General Liability insurance with coverage of not less than $2,000,000 per occurrence and $5,000,000 in the aggregate, naming Landlord as an additional insured. Tenant agrees to defend and indemnify Landlord from and against all third-party claims arising from Tenant's operations within the Premises, except where caused by Landlord's gross negligence.
+
+8. ASSIGNMENT AND SUBLETTING
+Tenant shall not assign, sublet, or transfer this Lease or any portion of the Premises without Landlord's prior written consent, which consent shall not be unreasonably withheld, conditioned, or delayed. Any attempted assignment without consent shall be void and constitute a material event of default.
+
+9. EVENTS OF DEFAULT AND REMEDIES
+An Event of Default occurs if Tenant:
+(a) fails to pay Base Rent within five (5) days after written notice of delinquency;
+(b) fails to perform any other covenant for thirty (30) days after written notice; or
+(c) files for bankruptcy protection or makes a general assignment for the benefit of creditors.
+Upon default, Landlord may re-enter and re-possess the Premises and accelerate all unpaid rent for the remainder of the Lease term.
+
+10. GOVERNING LAW
+This Lease shall be governed by, and construed in accordance with, the laws of the State of Texas. Exclusive venue for any legal proceeding shall lie in Travis County, Texas.
