@@ -9,9 +9,10 @@ __pycache__/
 *.pyo
 *.pyd
 
-# Runtime & VectorDB storage
+# Runtime, Logs & VectorDB storage
 chroma_db/
 encrypted_files/
+logs/
 
 # Evaluation temporary & private real-document artifacts (NEVER commit)
 eval/chroma_eval_db/

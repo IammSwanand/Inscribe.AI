@@ -20,6 +20,7 @@ from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from pydantic import Field, PrivateAttr
 from dotenv import load_dotenv
+from telemetry import record_query_metric
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
@@ -413,18 +414,21 @@ def answer_query(
         retrieval_sec = time.perf_counter() - t_ret_start
 
         if not source_docs:
+            telemetry_rec = record_query_metric(
+                model=getattr(active_llm, "model_name", model_name or DEFAULT_GROQ_MODEL),
+                retrieval_sec=retrieval_sec,
+                generation_sec=0.0,
+                input_tokens=0,
+                output_tokens=0,
+                total_tokens=0,
+                retrieved_chunks=0,
+                status="empty_retrieval",
+            )
             return {
                 "result": "Not found in the documents.",
                 "sources": [],
                 "source_documents": [],
-                "metrics": {
-                    "retrieval_sec": round(retrieval_sec, 3),
-                    "generation_sec": 0.0,
-                    "total_sec": round(retrieval_sec, 3),
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "total_tokens": 0,
-                },
+                "metrics": telemetry_rec,
             }
 
         context_str = _format_context(source_docs)
@@ -439,14 +443,17 @@ def answer_query(
         if not usage and hasattr(ai_msg, "response_metadata"):
             usage = ai_msg.response_metadata.get("token_usage", {}) or {}
 
-        metrics = {
-            "retrieval_sec": round(retrieval_sec, 3),
-            "generation_sec": round(generation_sec, 3),
-            "total_sec": round(retrieval_sec + generation_sec, 3),
-            "input_tokens": usage.get("input_tokens") or usage.get("prompt_tokens"),
-            "output_tokens": usage.get("output_tokens") or usage.get("completion_tokens"),
-            "total_tokens": usage.get("total_tokens"),
-        }
+        active_model_name = getattr(active_llm, "model_name", model_name or DEFAULT_GROQ_MODEL)
+        metrics = record_query_metric(
+            model=active_model_name,
+            retrieval_sec=retrieval_sec,
+            generation_sec=generation_sec,
+            input_tokens=usage.get("input_tokens") or usage.get("prompt_tokens"),
+            output_tokens=usage.get("output_tokens") or usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+            retrieved_chunks=len(source_docs),
+            status="ok",
+        )
 
     # Extract unique source files and pages retrieved
     seen = set()

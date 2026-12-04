@@ -87,6 +87,15 @@ if st.button("Search"):
                     with st.expander("📚 Referenced Sources & Pages", expanded=True):
                         for s in res["sources"]:
                             st.markdown(f"- **{s['source']}** — Page {s['page']}")
+
+                metrics = res.get("metrics") or {}
+                if metrics.get("total_sec") is not None:
+                    with st.expander("📊 Query Latency & Token Telemetry", expanded=False):
+                        c1, c2, c3, c4 = st.columns(4)
+                        c1.metric("Retrieval", f"{metrics.get('retrieval_sec', 0):.2f}s")
+                        c2.metric("Generation", f"{metrics.get('generation_sec', 0):.2f}s")
+                        c3.metric("Tokens", f"{metrics.get('total_tokens', 0)}")
+                        c4.metric("Est. Cost", f"${metrics.get('estimated_cost_usd', 0):.6f}")
             else:
                 st.write(res)
 
