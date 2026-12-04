@@ -36,6 +36,17 @@ Evaluated on [eval/test_cases.json](eval/test_cases.json) across single-document
 - **Query Latency:** Cut average end-to-end latency from **35.10s $\to$ 7.12s–9.75s** (**~3.6x–4.9x faster**), with hybrid retrieval + reranking completing in **0.29s–0.43s**.
 - **Citation Grounding:** Improved from **72.7% $\to$ 100.0%**.
 
+### Real-World Multi-Page PDF Stress Test (28 Queries, 61 Pages — Aggregate Metrics Only)
+
+To validate generalization beyond synthetic contracts, the pipeline was also benchmarked locally on a private corpus of two multi-page legal PDFs (61 pages total, 425 indexed chunks; source documents and logs excluded from Git):
+
+| Pipeline / Chunking Strategy | Recall@5 | LLM-Judge Accuracy | Faithfulness | Citation Grounding | Avg Retrieval |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Hybrid RRF + Cross-Encoder** (`recursive` 800/200, 28/28) | 81.5% | 60.7% | 75.0% | 77.8% | 0.526s |
+| **Hybrid RRF + Cross-Encoder** (`parent_child` 350 $\to$ 1200) | 81.5%* | **82.4%** *(17/28)* | **88.2%** *(17/28)* | **88.2%** *(17/28)* | **0.431s** |
+
+*\*Full 28-case retrieval-only benchmark measured 81.5% Recall@5 (22/27 answerable) in 0.431s avg / 0.49s P95; end-to-end generation & judge scores for `parent_child` reflect the 17/28 queries completed prior to hitting Groq's 200K TPD free-tier daily quota (+21.7% accuracy and +13.2% faithfulness over fixed recursive chunking).*
+
 ---
 
 ## 🛠️ Project Structure
