@@ -1,0 +1,26 @@
+[
+  {
+    "strategy": "section_aware",
+    "recall_at_5_pct": 95.8,
+    "keyword_accuracy_pct": 82.8,
+    "judge_accuracy_pct": 86.7,
+    "judge_faithfulness_pct": 90.0,
+    "refusal_precision_pct": 100.0,
+    "citation_rate_pct": 100.0,
+    "avg_latency_sec": 7.28,
+    "p95_latency_sec": 9.18,
+    "avg_tokens_per_query": 1356.1
+  },
+  {
+    "strategy": "parent_child",
+    "recall_at_5_pct": 100.0,
+    "keyword_accuracy_pct": 75.9,
+    "judge_accuracy_pct": 90.0,
+    "judge_faithfulness_pct": 86.7,
+    "refusal_precision_pct": 80.0,
+    "citation_rate_pct": 100.0,
+    "avg_latency_sec": 9.75,
+    "p95_latency_sec": 11.75,
+    "avg_tokens_per_query": 1526.1
+  }
+]

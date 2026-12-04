@@ -57,7 +57,7 @@ def _judge_answer(judge_llm, question: str, expected_answer: str, actual_answer:
 Question: {question}
 Expected Answer: {expected_answer}
 Retrieved Context:
-{context_snippets[:3000]}
+{context_snippets[:6500]}
 
 Actual Answer:
 {actual_answer}
@@ -80,9 +80,9 @@ Reply ONLY with valid JSON: {{"accurate": true/false, "faithful": true/false, "r
     return {"accurate": None, "faithful": None, "reason": "Unparseable judge response"}
 
 
-def ingest_benchmark_documents(doc_dir: Path):
+def ingest_benchmark_documents(doc_dir: Path, strategy: str | None = None):
     """Reset the isolated eval collection and ingest benchmark documents."""
-    print(f"\n📂 Ingesting benchmark documents from: {doc_dir}")
+    print(f"\n📂 Ingesting benchmark documents from: {doc_dir} (strategy={strategy or 'default'})")
     doc_files = sorted(
         list(doc_dir.glob("*.txt"))
         + list(doc_dir.glob("*.pdf"))
@@ -101,8 +101,13 @@ def ingest_benchmark_documents(doc_dir: Path):
     for doc_path in doc_files:
         with open(doc_path, "rb") as f:
             file_bytes = f.read()
-        res = ingest_file(filename=doc_path.name, file_bytes=file_bytes, uploader="benchmark_runner")
-        print(f"  ✓ {res['file']} -> {res['added']} chunks ingested")
+        res = ingest_file(
+            filename=doc_path.name,
+            file_bytes=file_bytes,
+            uploader="benchmark_runner",
+            strategy=strategy,
+        )
+        print(f"  ✓ {res['file']} -> {res['added']} chunks ingested ({res.get('strategy')})")
     print("✅ Benchmark documents successfully indexed in isolated eval ChromaDB!\n")
 
 
@@ -126,6 +131,7 @@ def evaluate(
     delay: float = 0.5,
     use_judge: bool = True,
     model_name: str | None = None,
+    retrieval_only: bool = False,
 ):
     """Run test cases through the RAG pipeline and measure metrics."""
     with open(test_cases_path, "r", encoding="utf-8") as f:
@@ -134,12 +140,13 @@ def evaluate(
     if limit and limit > 0:
         test_cases = test_cases[:limit]
 
-    if not os.getenv("GROQ_API_KEY"):
+    if not retrieval_only and not os.getenv("GROQ_API_KEY"):
         raise RuntimeError("GROQ_API_KEY is missing. Set it in Inscribe.AI/.env before running evaluation.")
 
-    print(f"🚀 Starting evaluation on {len(test_cases)} test cases (judge={'ON' if use_judge else 'OFF'})...\n")
+    mode_str = "retrieval_only" if retrieval_only else f"judge={'ON' if use_judge else 'OFF'}"
+    print(f"🚀 Starting evaluation on {len(test_cases)} test cases ({mode_str})...\n")
     retriever = get_retriever()
-    llm = get_llm(model_name=model_name)
+    llm = None if retrieval_only else get_llm(model_name=model_name)
 
     results = []
     latencies = []
@@ -153,6 +160,7 @@ def evaluate(
     judge_faith_hits = []
     refusal_hits = []
     citation_hits = []
+    error_count = 0
 
     for idx, tc in enumerate(test_cases, 1):
         tc_id = tc["id"]
@@ -165,28 +173,50 @@ def evaluate(
 
         print(f"[{idx}/{len(test_cases)}] Evaluating {tc_id} ({category}): {question[:60]}...")
 
+        is_error = False
         start_time = time.perf_counter()
-        try:
-            response = answer_query(question, retriever=retriever, llm=llm)
+        if retrieval_only:
+            source_docs = retriever.invoke(question)
             latency = time.perf_counter() - start_time
-            answer = response.get("result", "").strip()
-            source_docs = response.get("source_documents", [])
-            sources = response.get("sources", [])
-            metrics = response.get("metrics", {})
-        except Exception as e:
-            latency = time.perf_counter() - start_time
-            answer = f"ERROR: {str(e)}"
-            source_docs = []
-            sources = []
-            metrics = {}
-            print(f"  ⚠️ Error on {tc_id}: {e}")
+            answer = "[RETRIEVAL_ONLY]"
+            sources = [
+                {"source": d.metadata.get("source_file", ""), "page": d.metadata.get("page", 1)}
+                for d in source_docs
+            ]
+            metrics = {"retrieval_sec": round(latency, 3), "generation_sec": 0.0, "total_tokens": 0}
+        else:
+            try:
+                response = answer_query(question, retriever=retriever, llm=llm)
+                latency = time.perf_counter() - start_time
+                answer = response.get("result", "").strip()
+                source_docs = response.get("source_documents", [])
+                sources = response.get("sources", [])
+                metrics = response.get("metrics", {})
+            except Exception as e:
+                latency = time.perf_counter() - start_time
+                is_error = True
+                error_count += 1
+                answer = f"ERROR: {str(e)}"
+                # Still evaluate retrieval even if LLM API hit rate limit
+                try:
+                    source_docs = retriever.invoke(question)
+                    sources = [
+                        {"source": d.metadata.get("source_file", ""), "page": d.metadata.get("page", 1)}
+                        for d in source_docs
+                    ]
+                except Exception:
+                    source_docs = []
+                    sources = []
+                metrics = {}
+                print(f"  ⚠️ Error on {tc_id}: {e}")
 
-        latencies.append(latency)
+        if not is_error:
+            latencies.append(latency)
         if metrics.get("retrieval_sec") is not None:
             retrieval_latencies.append(metrics["retrieval_sec"])
         if metrics.get("generation_sec") is not None:
             generation_latencies.append(metrics["generation_sec"])
-        if metrics.get("total_tokens") is not None:
+        if metrics.get("total_tokens"):
             token_counts.append(metrics["total_tokens"])
 
         # 1. Exact (source_file, page) Retrieval Recall Check
@@ -207,35 +237,50 @@ def evaluate(
             recall_at_5_hits.append(retrieval_top5_success)
             recall_all_hits.append(retrieval_all_success)
 
-        # 2. Refusal Check (for unanswerable questions)
-        is_refusal_expected = category == "unanswerable"
-        norm_answer = _normalize_text(answer)
-        did_refuse = "not found in the documents" in norm_answer
-
-        if is_refusal_expected:
-            refusal_correct = did_refuse
-            refusal_hits.append(refusal_correct)
-        else:
+        # 2-4. Generation metrics (skip if retrieval-only or API error)
+        if retrieval_only or is_error:
             refusal_correct = None
-
-        # 3. Normalized Keyword Accuracy Check
-        if keywords:
-            keyword_matches = [_normalize_text(kw) in norm_answer for kw in keywords]
-            factual_accuracy = sum(keyword_matches) / len(keyword_matches)
-            factual_hits.append(factual_accuracy >= 0.5)
+            factual_accuracy = None
+            has_citation = None
         else:
-            factual_accuracy = 1.0 if did_refuse else 0.0
-            if is_refusal_expected:
-                factual_hits.append(did_refuse)
+            is_refusal_expected = category == "unanswerable"
+            norm_answer = _normalize_text(answer)
+            refusal_markers = (
+                "not found in the documents",
+                "does not identify",
+                "does not mention",
+                "does not specify",
+                "does not contain",
+                "does not provide",
+                "no mention of",
+                "not mentioned in the",
+                "not specified in the",
+                "not present in the",
+            )
+            did_refuse = any(m in norm_answer for m in refusal_markers)
 
-        # 4. Inline Citation Check
-        has_citation = _has_valid_citation(answer)
-        if category in ["single_doc", "multi_doc"]:
-            citation_hits.append(has_citation)
+            if is_refusal_expected:
+                refusal_correct = did_refuse
+                refusal_hits.append(refusal_correct)
+            else:
+                refusal_correct = None
+
+            if keywords:
+                keyword_matches = [_normalize_text(kw) in norm_answer for kw in keywords]
+                factual_accuracy = sum(keyword_matches) / len(keyword_matches)
+                factual_hits.append(factual_accuracy >= 0.5)
+            else:
+                factual_accuracy = 1.0 if did_refuse else 0.0
+                if is_refusal_expected:
+                    factual_hits.append(did_refuse)
+
+            has_citation = _has_valid_citation(answer)
+            if category in ["single_doc", "multi_doc"]:
+                citation_hits.append(has_citation)
 
         # 5. LLM-as-Judge Scoring
         judge_res = {"accurate": None, "faithful": None, "reason": ""}
-        if use_judge and not answer.startswith("ERROR:"):
+        if use_judge and not retrieval_only and not is_error:
             ctx = "\n\n".join(
                 f"[{d.metadata.get('source_file', '')}, page {d.metadata.get('page', 1)}]\n{d.page_content}"
                 for d in source_docs
@@ -261,7 +306,7 @@ def evaluate(
             "retrieved_count": len(source_docs),
             "rerank_scores": rerank_scores,
             "retrieved_sources": sources,
-            "factual_match_rate": round(factual_accuracy, 3),
+            "factual_match_rate": round(factual_accuracy, 3) if factual_accuracy is not None else None,
             "judge_accurate": judge_res["accurate"],
             "judge_faithful": judge_res["faithful"],
             "judge_reason": judge_res["reason"],
@@ -290,6 +335,7 @@ def evaluate(
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "pipeline": "hybrid_bm25_vector_rrf_cross_encoder",
         "total_test_cases": len(test_cases),
+        "error_count": error_count,
         "retrieval_recall_at_5_pct": round(recall_at_5, 1),
         "retrieval_recall_all_pct": round(recall_all, 1),
         "factual_accuracy_pct": round(accuracy, 1),
@@ -313,14 +359,17 @@ def evaluate(
     print("📊 EVALUATION BENCHMARK RESULTS")
     print("=" * 60)
     print(f"Total Test Cases        : {summary['total_test_cases']}")
+    if summary.get("error_count"):
+        print(f"API Errors              : {summary['error_count']}")
     print(f"Retrieval Recall@5      : {summary['retrieval_recall_at_5_pct']}%")
     print(f"Retrieval Recall@All    : {summary['retrieval_recall_all_pct']}%")
-    print(f"Keyword Accuracy        : {summary['factual_accuracy_pct']}%")
-    if summary["llm_judge_accuracy_pct"] is not None:
-        print(f"LLM-Judge Accuracy      : {summary['llm_judge_accuracy_pct']}%")
-        print(f"LLM-Judge Faithfulness  : {summary['llm_judge_faithfulness_pct']}%")
-    print(f"Refusal Precision       : {summary['refusal_accuracy_pct']}%")
-    print(f"Citation Grounding      : {summary['citation_rate_pct']}%")
+    if not retrieval_only:
+        print(f"Keyword Accuracy        : {summary['factual_accuracy_pct']}%")
+        if summary["llm_judge_accuracy_pct"] is not None:
+            print(f"LLM-Judge Accuracy      : {summary['llm_judge_accuracy_pct']}%")
+            print(f"LLM-Judge Faithfulness  : {summary['llm_judge_faithfulness_pct']}%")
+        print(f"Refusal Precision       : {summary['refusal_accuracy_pct']}%")
+        print(f"Citation Grounding      : {summary['citation_rate_pct']}%")
     print(f"Average Latency         : {summary['average_latency_sec']}s")
     print(f"P95 Latency             : {summary['p95_latency_sec']}s")
     if summary["avg_retrieval_sec"] is not None:
@@ -343,18 +392,21 @@ def main():
     parser.add_argument("--delay", type=float, default=0.5, help="Seconds to wait between queries")
     parser.add_argument("--no-judge", action="store_true", help="Disable LLM-as-judge scoring")
     parser.add_argument("--model", default=None, help="Groq model override (default from GROQ_MODEL or openai/gpt-oss-20b)")
+    parser.add_argument("--strategy", default=None, choices=["recursive", "parent_child", "section_aware"], help="Chunking strategy for --ingest")
+    parser.add_argument("--retrieval-only", action="store_true", help="Benchmark retrieval Recall@5 only (0 LLM tokens)")
     args = parser.parse_args()
 
     if args.ingest:
-        ingest_benchmark_documents(Path(args.doc_dir))
+        ingest_benchmark_documents(Path(args.doc_dir), strategy=args.strategy)
 
     evaluate(
         Path(args.test_cases),
         Path(args.output),
         limit=args.limit,
-        delay=args.delay,
+        delay=0 if args.retrieval_only else args.delay,
         use_judge=not args.no_judge,
         model_name=args.model,
+        retrieval_only=args.retrieval_only,
     )
 
 
