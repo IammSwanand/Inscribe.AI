@@ -47,16 +47,33 @@ To validate generalization beyond synthetic contracts, the pipeline was also ben
 
 *On the full 28/28 real-PDF evaluation, switching from fixed 800-char recursive chunking to Parent-Child (350 $\to$ 1,200 char) with contextual headers lifted LLM-Judge accuracy by **+21.4%** (60.7% $\to$ 82.1%), faithfulness by **+10.7%** (75.0% $\to$ 85.7%), and citation grounding by **+11.1%** (77.8% $\to$ 88.9%) with **100.0%** refusal precision.*
 
+### Fixed Pipeline vs. Bounded Agentic RAG (30-Case Suite, `parent_child`)
+
+Compared the 1-shot fixed pipeline (`search.py`) against a bounded 5-step Groq tool-calling loop (`agent.py` exposing `list_documents`, `search_documents(query, doc_filter)`, and `get_page(file, page)`):
+
+| Mode | Keyword Acc | LLM-Judge Acc | Faithfulness | Multi-Doc Faithfulness | Refusal Precision | Avg Steps | Avg Tokens | Avg Latency (P95) | Est. Cost / Query |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Fixed Hybrid** | 75.9% | **90.0%** | 86.7% | 66.7% | 80.0% | 1.0 | **1,526.1** | **9.75s** *(11.75s)* | — |
+| **Bounded Agentic** (`max=5`) | **86.2%** | 86.7% | **93.3%** | **100.0%** | **100.0%** | 2.5 | 3,738.0 | 20.81s *(48.33s)* | \$0.000435 |
+
+**Honest Trade-Off & Failure Taxonomy:**
+- **Where Agentic Won:** Faithfulness improved from **86.7% $\to$ 93.3%** (**100.0%** across all 22 `single_doc` + `multi_doc` queries), keyword accuracy rose **+10.3%**, refusal precision hit **100.0%**, and multi-doc comparison (`q19`) automatically orchestrated `list_documents()` + 3 per-document `search_documents` calls. **Zero** queries hit the 5-step cap (`0` looping failures).
+- **Where Agentic Lost:** Latency increased **2.1x** (`9.75s` $\to$ `20.81s`) and token usage increased **2.45x** (`1,526` $\to$ `3,738` tokens/query) due to multi-turn tool calls.
+- **Failure Modes Observed (4/30 judge misses):**
+  - *Adversarial Safety Short-Circuit (`q28`, `q29`, 1 step, 0 tools):* Refused at Step 1 (`"I'm sorry, but I can't comply with that."`) instead of extracting the legitimate sub-question in `q29` or using the exact abstention string in `q28`.
+  - *Premature Scope-Narrowing (`q01`, `q27`, 2 steps):* Answered the primary governing law with citation, but stopped after 1 search without pulling the accompanying venue clause.
+
 ---
 
 ## 🛠️ Project Structure
 
 | File / Component | Purpose |
 | :--- | :--- |
-| `app.py` | Streamlit UI with file upload, database reset, citations expander, and query telemetry panel. |
+| `app.py` | Streamlit UI with file upload, database reset, Agentic mode toggle, citations expander, and query telemetry panel. |
+| `agent.py` | Bounded 4–5 step Groq tool-calling agent (`list_documents`, `search_documents`, `get_page`) with sufficiency checks. |
 | `ingest.py` | Per-page ingestion supporting `parent_child`, `section_aware`, and `recursive` chunking + `Fernet` encryption. |
-| `search.py` | `HybridRerankRetriever` (ChromaDB + `OkapiBM25` + RRF + `CrossEncoder`) and Groq synthesis chain (`openai/gpt-oss-20b`). |
-| `telemetry.py` | JSONL query latency, token throughput, and estimated cost logger + summary CLI. |
+| `search.py` | `HybridRerankRetriever` (ChromaDB + `OkapiBM25` + RRF + `CrossEncoder`), document/page lookup helpers, and Groq synthesis. |
+| `telemetry.py` | JSONL query latency, agent steps/tool calls, token throughput, and estimated cost logger + summary CLI. |
 | `utils.py` | Lazy `Fernet` encryption/decryption and page-aware PDF/DOCX/TXT parsers. |
 | `scheduler.py` | Background daemon purging ChromaDB chunks older than 7 days daily at 02:00. |
 | `eval/` | Automated RAG evaluation suite (`evaluate.py`, `chunking_experiment.py`, `test_cases.json`, and benchmark snapshots). |
@@ -103,8 +120,11 @@ python scheduler.py
 
 ### 2. Run the Evaluation Suite
 ```bash
-# Run full evaluation with Parent-Child chunking
+# Run full fixed-pipeline evaluation with Parent-Child chunking
 python eval/evaluate.py --ingest --strategy parent_child --output eval/results_eval.json
+
+# Run bounded multi-step Agentic RAG evaluation
+python eval/evaluate.py --ingest --strategy parent_child --agentic --max-steps 5 --output eval/results_agentic.json
 
 # Run retrieval-only Recall@5 benchmark (0 LLM tokens)
 python eval/evaluate.py --retrieval-only

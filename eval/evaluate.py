@@ -31,6 +31,7 @@ sys.path.insert(0, str(INSCRIBE_DIR))
 
 from ingest import ingest_file, get_client, COLLECTION_NAME
 from search import answer_query, get_retriever, get_llm
+from agent import answer_agent_query
 
 
 def _normalize_text(text: str) -> str:
@@ -132,6 +133,8 @@ def evaluate(
     use_judge: bool = True,
     model_name: str | None = None,
     retrieval_only: bool = False,
+    agentic: bool = False,
+    max_steps: int = 5,
 ):
     """Run test cases through the RAG pipeline and measure metrics."""
     with open(test_cases_path, "r", encoding="utf-8") as f:
@@ -143,7 +146,11 @@ def evaluate(
     if not retrieval_only and not os.getenv("GROQ_API_KEY"):
         raise RuntimeError("GROQ_API_KEY is missing. Set it in Inscribe.AI/.env before running evaluation.")
 
-    mode_str = "retrieval_only" if retrieval_only else f"judge={'ON' if use_judge else 'OFF'}"
+    mode_str = "retrieval_only" if retrieval_only else (
+        f"agentic(max_steps={max_steps}), judge={'ON' if use_judge else 'OFF'}"
+        if agentic
+        else f"fixed, judge={'ON' if use_judge else 'OFF'}"
+    )
     print(f"🚀 Starting evaluation on {len(test_cases)} test cases ({mode_str})...\n")
     retriever = get_retriever()
     llm = None if retrieval_only else get_llm(model_name=model_name)
@@ -153,6 +160,8 @@ def evaluate(
     retrieval_latencies = []
     generation_latencies = []
     token_counts = []
+    step_counts = []
+    cost_values = []
     recall_at_5_hits = []
     recall_all_hits = []
     factual_hits = []
@@ -174,6 +183,7 @@ def evaluate(
         print(f"[{idx}/{len(test_cases)}] Evaluating {tc_id} ({category}): {question[:60]}...")
 
         is_error = False
+        agent_trace = {}
         start_time = time.perf_counter()
         if retrieval_only:
             source_docs = retriever.invoke(question)
@@ -186,12 +196,18 @@ def evaluate(
             metrics = {"retrieval_sec": round(latency, 3), "generation_sec": 0.0, "total_tokens": 0}
         else:
             try:
-                response = answer_query(question, retriever=retriever, llm=llm)
+                if agentic:
+                    response = answer_agent_query(
+                        question, retriever=retriever, llm=llm, max_steps=max_steps
+                    )
+                else:
+                    response = answer_query(question, retriever=retriever, llm=llm)
                 latency = time.perf_counter() - start_time
                 answer = response.get("result", "").strip()
                 source_docs = response.get("source_documents", [])
                 sources = response.get("sources", [])
                 metrics = response.get("metrics", {})
+                agent_trace = response.get("agent_trace", {})
             except Exception as e:
                 latency = time.perf_counter() - start_time
                 is_error = True
@@ -218,6 +234,10 @@ def evaluate(
             generation_latencies.append(metrics["generation_sec"])
         if metrics.get("total_tokens"):
             token_counts.append(metrics["total_tokens"])
+        if metrics.get("steps") is not None and not is_error:
+            step_counts.append(metrics["steps"])
+        if metrics.get("estimated_cost_usd") is not None and not is_error:
+            cost_values.append(metrics["estimated_cost_usd"])
 
         # 1. Exact (source_file, page) Retrieval Recall Check
         if not gt_docs:
@@ -312,6 +332,10 @@ def evaluate(
             "judge_reason": judge_res["reason"],
             "refused_properly": refusal_correct,
             "has_citation": has_citation,
+            "steps": agent_trace.get("steps", 1 if not is_error else 0),
+            "stop_reason": agent_trace.get("stop_reason", "single_pass" if not is_error else "error"),
+            "tool_calls": agent_trace.get("tool_calls", []),
+            "estimated_cost_usd": metrics.get("estimated_cost_usd"),
             "answer_preview": answer[:300],
         })
 
@@ -333,7 +357,7 @@ def evaluate(
 
     summary = {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "pipeline": "hybrid_bm25_vector_rrf_cross_encoder",
+        "pipeline": "agentic_tool_calling_hybrid_rag" if agentic else "hybrid_bm25_vector_rrf_cross_encoder",
         "total_test_cases": len(test_cases),
         "error_count": error_count,
         "retrieval_recall_at_5_pct": round(recall_at_5, 1),
@@ -348,6 +372,9 @@ def evaluate(
         "avg_retrieval_sec": round(float(statistics.mean(retrieval_latencies)), 3) if retrieval_latencies else None,
         "avg_generation_sec": round(float(statistics.mean(generation_latencies)), 3) if generation_latencies else None,
         "avg_tokens_per_query": round(float(statistics.mean(token_counts)), 1) if token_counts else None,
+        "avg_steps": round(float(statistics.mean(step_counts)), 2) if step_counts else None,
+        "avg_cost_usd": round(float(statistics.mean(cost_values)), 6) if cost_values else None,
+        "total_cost_usd": round(float(sum(cost_values)), 6) if cost_values else None,
         "detailed_results": results,
     }
 
@@ -376,6 +403,10 @@ def evaluate(
         print(f"Avg Retrieval / Gen     : {summary['avg_retrieval_sec']}s / {summary['avg_generation_sec']}s")
     if summary["avg_tokens_per_query"] is not None:
         print(f"Avg Tokens / Query      : {summary['avg_tokens_per_query']}")
+    if summary.get("avg_steps") is not None:
+        print(f"Avg Steps               : {summary['avg_steps']}")
+    if summary.get("total_cost_usd") is not None:
+        print(f"Avg / Total Cost (USD)  : ${summary['avg_cost_usd']} / ${summary['total_cost_usd']}")
     print(f"Output saved to         : {output_path}")
     print("=" * 60 + "\n")
 
@@ -394,6 +425,8 @@ def main():
     parser.add_argument("--model", default=None, help="Groq model override (default from GROQ_MODEL or openai/gpt-oss-20b)")
     parser.add_argument("--strategy", default=None, choices=["recursive", "parent_child", "section_aware"], help="Chunking strategy for --ingest")
     parser.add_argument("--retrieval-only", action="store_true", help="Benchmark retrieval Recall@5 only (0 LLM tokens)")
+    parser.add_argument("--agentic", action="store_true", help="Use bounded multi-step tool-calling agent (agent.py)")
+    parser.add_argument("--max-steps", type=int, default=5, help="Max tool-calling steps in agentic mode")
     args = parser.parse_args()
 
     if args.ingest:
@@ -407,6 +440,8 @@ def main():
         use_judge=not args.no_judge,
         model_name=args.model,
         retrieval_only=args.retrieval_only,
+        agentic=args.agentic,
+        max_steps=args.max_steps,
     )
 
 
