@@ -40,12 +40,12 @@ Evaluated on [eval/test_cases.json](eval/test_cases.json) across single-document
 
 To validate generalization beyond synthetic contracts, the pipeline was also benchmarked locally on a private corpus of two multi-page legal PDFs (61 pages total, 425 indexed chunks; source documents and logs excluded from Git):
 
-| Pipeline / Chunking Strategy | Recall@5 | LLM-Judge Accuracy | Faithfulness | Citation Grounding | Avg Retrieval |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Hybrid RRF + Cross-Encoder** (`recursive` 800/200, 28/28) | 81.5% | 60.7% | 75.0% | 77.8% | 0.526s |
-| **Hybrid RRF + Cross-Encoder** (`parent_child` 350 $\to$ 1200) | 81.5%* | **82.4%** *(17/28)* | **88.2%** *(17/28)* | **88.2%** *(17/28)* | **0.431s** |
+| Pipeline / Chunking Strategy | Recall@5 | Keyword Acc | LLM-Judge Acc | Faithfulness | Refusal Precision | Citations | Avg Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Hybrid RRF + Cross-Encoder** (`recursive` 800/200, 28/28) | 81.5% | 78.6% | 60.7% | 75.0% | **100.0%** | 77.8% | **12.17s** *(0.53s ret)* |
+| **Hybrid RRF + Cross-Encoder** (`parent_child` 350 $\to$ 1200, 28/28) | 81.5% | **89.3%** | **82.1%** | **85.7%** | **100.0%** | **88.9%** | 12.21s *(0.95s ret)* |
 
-*\*Full 28-case retrieval-only benchmark measured 81.5% Recall@5 (22/27 answerable) in 0.431s avg / 0.49s P95; end-to-end generation & judge scores for `parent_child` reflect the 17/28 queries completed prior to hitting Groq's 200K TPD free-tier daily quota (+21.7% accuracy and +13.2% faithfulness over fixed recursive chunking).*
+*On the full 28/28 real-PDF evaluation, switching from fixed 800-char recursive chunking to Parent-Child (350 $\to$ 1,200 char) with contextual headers lifted LLM-Judge accuracy by **+21.4%** (60.7% $\to$ 82.1%), faithfulness by **+10.7%** (75.0% $\to$ 85.7%), and citation grounding by **+11.1%** (77.8% $\to$ 88.9%) with **100.0%** refusal precision.*
 
 ---
 
