@@ -2,6 +2,7 @@
 import streamlit as st
 from ingest import ingest_file
 from search import answer_query
+from agent import answer_agent_query
 import os
 from dotenv import load_dotenv
 import chromadb
@@ -68,6 +69,10 @@ if st.button("Clear all documents from the database"):
 # ---------------- Query Section ----------------
 st.header("Query")
 q = st.text_area("Ask a question about your ingested documents")
+use_agentic = st.checkbox(
+    "Agentic Mode (multi-step tool calling, best for multi-doc comparison)",
+    value=False,
+)
 
 if st.button("Search"):
     if not q:
@@ -76,8 +81,8 @@ if st.button("Search"):
         if not GROQ_API_KEY:
             st.error("Set GROQ_API_KEY in .env to run retrieval + LLM")
         else:
-            with st.spinner("Searching..."):
-                res = answer_query(q)
+            with st.spinner("Agent researching..." if use_agentic else "Searching..."):
+                res = answer_agent_query(q) if use_agentic else answer_query(q)
 
             if isinstance(res, dict) and "result" in res:
                 st.markdown("### Answer")
@@ -87,6 +92,18 @@ if st.button("Search"):
                     with st.expander("📚 Referenced Sources & Pages", expanded=True):
                         for s in res["sources"]:
                             st.markdown(f"- **{s['source']}** — Page {s['page']}")
+
+                trace = res.get("agent_trace")
+                if trace:
+                    with st.expander(
+                        f"🤖 Agent Tool-Calling Trace ({trace.get('steps', 0)} steps | {trace.get('stop_reason', '')})",
+                        expanded=False,
+                    ):
+                        for tc in trace.get("tool_calls", []):
+                            st.markdown(
+                                f"- **Step {tc['step']}** — `{tc['tool']}({tc['args']})` "
+                                f"({tc['latency_sec']}s, {tc['output_chars']} chars)"
+                            )
 
                 metrics = res.get("metrics") or {}
                 if metrics.get("total_sec") is not None:

@@ -86,7 +86,7 @@ class OkapiBM25:
             # Robertson-Sparck Jones IDF with smoothing
             self.idf[term] = math.log(1.0 + (self.corpus_size - n_q + 0.5) / (n_q + 0.5))
 
-    def search(self, query: str, top_k: int = 15) -> List[Tuple[str, float]]:
+    def search(self, query: str, top_k: int = 15, allowed_ids: Optional[set] = None) -> List[Tuple[str, float]]:
         if not self.corpus_size:
             return []
         q_tokens = _tokenize_legal(query)
@@ -95,6 +95,8 @@ class OkapiBM25:
 
         scores: List[Tuple[str, float]] = []
         for idx, doc_id in enumerate(self.doc_ids):
+            if allowed_ids is not None and doc_id not in allowed_ids:
+                continue
             freq = self.doc_freqs[idx]
             dl = self.doc_lens[idx]
             score = 0.0
@@ -163,11 +165,12 @@ class HybridRerankRetriever(BaseRetriever):
         return count
 
     def _finalize_documents(
-        self, scored: List[Tuple[float, str, str, Dict[str, Any]]]
+        self, scored: List[Tuple[float, str, str, Dict[str, Any]]], top_k: Optional[int] = None
     ) -> List[Document]:
         """Deduplicate by parent_id, apply score-gated source diversity, and expand parent_text."""
         if not scored:
             return []
+        limit_k = top_k or self.final_top_k
 
         # 1. Deduplicate by parent_id (keeping highest-scoring child per parent)
         deduped: List[Tuple[float, str, str, Dict[str, Any]]] = []
@@ -193,12 +196,12 @@ class HybridRerankRetriever(BaseRetriever):
             if src and src not in seen_sources:
                 seen_sources.add(src)
                 chosen_indices.append(idx)
-                if len(chosen_indices) >= self.final_top_k:
+                if len(chosen_indices) >= limit_k:
                     break
 
         chosen_set = set(chosen_indices)
         for idx in range(len(deduped)):
-            if len(chosen_indices) >= self.final_top_k:
+            if len(chosen_indices) >= limit_k:
                 break
             if idx not in chosen_set:
                 chosen_indices.append(idx)
@@ -217,8 +220,28 @@ class HybridRerankRetriever(BaseRetriever):
             final_docs.append(Document(page_content=content, metadata=meta))
         return final_docs
 
-    def _get_relevant_documents(
-        self, query: str, *, run_manager: Optional[CallbackManagerForRetrieverRun] = None
+    def _resolve_filter(self, doc_filter: Optional[str]) -> Tuple[Optional[List[str]], Optional[set]]:
+        """Resolve exact or substring source_file filter into matching filenames and chunk IDs."""
+        if not doc_filter or not doc_filter.strip():
+            return None, None
+        target = doc_filter.strip().lower()
+        all_sources = {meta.get("source_file", "") for _, meta in self._cached_docs.values()}
+        exact = [s for s in all_sources if s.lower() == target]
+        matched = exact if exact else [s for s in all_sources if target in s.lower()]
+        if not matched:
+            return [], set()
+        matched_set = set(matched)
+        allowed_ids = {
+            cid for cid, (_, meta) in self._cached_docs.items()
+            if meta.get("source_file", "") in matched_set
+        }
+        return matched, allowed_ids
+
+    def retrieve(
+        self,
+        query: str,
+        doc_filter: Optional[str] = None,
+        top_k: Optional[int] = None,
     ) -> List[Document]:
         client = chromadb.PersistentClient(path=self.chroma_dir)
         collection = client.get_or_create_collection(name=self.collection_name)
@@ -226,18 +249,39 @@ class HybridRerankRetriever(BaseRetriever):
         if total_docs == 0:
             return []
 
+        matched_files, allowed_ids = self._resolve_filter(doc_filter)
+        if matched_files is not None and not matched_files:
+            return []
+
+        pool_size = len(allowed_ids) if allowed_ids is not None else total_docs
+        if pool_size == 0:
+            return []
+
         # 1a. Dense Vector Search
         query_embedding = get_embeddings().embed_query(query)
-        n_vec = min(self.vector_k, total_docs)
-        vec_results = collection.query(
-            query_embeddings=[query_embedding],
-            n_results=n_vec,
-            include=["documents", "metadatas"],
-        )
+        n_vec = min(self.vector_k, pool_size)
+        query_kwargs: Dict[str, Any] = {
+            "query_embeddings": [query_embedding],
+            "n_results": n_vec,
+            "include": ["documents", "metadatas"],
+        }
+        if matched_files:
+            query_kwargs["where"] = (
+                {"source_file": matched_files[0]}
+                if len(matched_files) == 1
+                else {"source_file": {"$in": matched_files}}
+            )
+        vec_results = collection.query(**query_kwargs)
         vec_ids = vec_results.get("ids", [[]])[0]
 
         # 1b. Sparse Keyword Search (BM25)
-        bm25_hits = self._cached_bm25.search(query, top_k=min(self.bm25_k, total_docs)) if self._cached_bm25 else []
+        bm25_hits = (
+            self._cached_bm25.search(
+                query, top_k=min(self.bm25_k, pool_size), allowed_ids=allowed_ids
+            )
+            if self._cached_bm25
+            else []
+        )
         bm25_ids = [cid for cid, _ in bm25_hits]
 
         # 1c. Reciprocal Rank Fusion (RRF)
@@ -274,7 +318,7 @@ class HybridRerankRetriever(BaseRetriever):
                     meta["rerank_score"] = round(float(ce_sc), 4)
                     scored.append((float(ce_sc), cid, text, meta))
                 scored.sort(key=lambda x: x[0], reverse=True)
-                return self._finalize_documents(scored)
+                return self._finalize_documents(scored, top_k=top_k)
             except Exception as e:
                 print(f"⚠️ Cross-encoder reranker unavailable ({e}); falling back to RRF ranking.")
 
@@ -283,7 +327,12 @@ class HybridRerankRetriever(BaseRetriever):
         for cid, text, meta, rrf_sc in candidates:
             meta["rrf_score"] = round(float(rrf_sc), 5)
             fallback_scored.append((float(rrf_sc), cid, text, meta))
-        return self._finalize_documents(fallback_scored)
+        return self._finalize_documents(fallback_scored, top_k=top_k)
+
+    def _get_relevant_documents(
+        self, query: str, *, run_manager: Optional[CallbackManagerForRetrieverRun] = None
+    ) -> List[Document]:
+        return self.retrieve(query)
 
 
 CUSTOM_PROMPT_TEMPLATE = """You are a highly efficient legal assistant. Use ONLY the context below to answer the question.
@@ -332,6 +381,87 @@ def get_retriever(
         final_top_k=final_top_k,
         use_reranker=use_reranker,
     )
+
+
+def list_indexed_documents(chroma_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Return all indexed source_file names with their page numbers and chunk counts."""
+    path = chroma_dir or os.getenv("CHROMA_PERSIST_DIR", str(BASE_DIR / "chroma_db"))
+    client = chromadb.PersistentClient(path=path)
+    if COLLECTION_NAME not in [c.name for c in client.list_collections()]:
+        return []
+    collection = client.get_collection(name=COLLECTION_NAME)
+    data = collection.get(include=["metadatas"])
+    by_file: Dict[str, Dict[str, Any]] = {}
+    for meta in data.get("metadatas", []):
+        if not meta:
+            continue
+        src = str(meta.get("source_file", "Unknown Document"))
+        pg = int(meta.get("page", 1))
+        entry = by_file.setdefault(src, {"source_file": src, "pages": set(), "chunks": 0})
+        entry["pages"].add(pg)
+        entry["chunks"] += 1
+    out = []
+    for src in sorted(by_file):
+        pages_sorted = sorted(by_file[src]["pages"])
+        out.append({
+            "source_file": src,
+            "page_count": len(pages_sorted),
+            "pages": pages_sorted,
+            "chunk_count": by_file[src]["chunks"],
+        })
+    return out
+
+
+def get_document_page(
+    source_file: str, page: int, chroma_dir: Optional[str] = None
+) -> Dict[str, Any]:
+    """Reconstruct the full text of a specific (source_file, page) from ChromaDB chunks."""
+    path = chroma_dir or os.getenv("CHROMA_PERSIST_DIR", str(BASE_DIR / "chroma_db"))
+    client = chromadb.PersistentClient(path=path)
+    if COLLECTION_NAME not in [c.name for c in client.list_collections()]:
+        return {"source_file": source_file, "page": page, "found": False, "text": ""}
+
+    collection = client.get_collection(name=COLLECTION_NAME)
+    docs_meta = list_indexed_documents(chroma_dir=path)
+    target_lower = source_file.strip().lower()
+    matched_name = next((d["source_file"] for d in docs_meta if d["source_file"].lower() == target_lower), None)
+    if matched_name is None:
+        matched_name = next((d["source_file"] for d in docs_meta if target_lower in d["source_file"].lower()), None)
+    if matched_name is None:
+        return {"source_file": source_file, "page": page, "found": False, "text": ""}
+
+    res = collection.get(
+        where={"$and": [{"source_file": matched_name}, {"page": int(page)}]},
+        include=["documents", "metadatas"],
+    )
+    raw_docs = res.get("documents", [])
+    raw_metas = res.get("metadatas", [])
+    if not raw_docs:
+        return {"source_file": matched_name, "page": int(page), "found": False, "text": ""}
+
+    items = sorted(zip(raw_docs, raw_metas), key=lambda x: int((x[1] or {}).get("chunk", 0)))
+    seen_parents = set()
+    blocks: List[str] = []
+    for doc_text, meta in items:
+        meta = meta or {}
+        parent_id = meta.get("parent_id")
+        parent_text = meta.get("parent_text")
+        if parent_id and parent_text:
+            if parent_id in seen_parents:
+                continue
+            seen_parents.add(parent_id)
+            clean = re.sub(r"^\[Doc:[^\n]+\]\s*\n?", "", parent_text.strip())
+            blocks.append(clean)
+        else:
+            clean = re.sub(r"^\[Doc:[^\n]+\]\s*", "", doc_text.strip())
+            blocks.append(clean)
+
+    return {
+        "source_file": matched_name,
+        "page": int(page),
+        "found": True,
+        "text": "\n\n".join(blocks).strip(),
+    }
 
 
 def get_llm(model_name: Optional[str] = None, reasoning_effort: Optional[str] = None) -> ChatGroq:

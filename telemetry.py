@@ -42,6 +42,10 @@ def record_query_metric(
     total_tokens: Optional[int],
     retrieved_chunks: int,
     status: str = "ok",
+    mode: str = "fixed",
+    steps: int = 1,
+    tool_calls: Optional[list] = None,
+    stop_reason: str = "single_pass",
     log_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Build and persist a structured JSONL telemetry record for a single RAG query."""
@@ -54,8 +58,12 @@ def record_query_metric(
 
     record = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "mode": mode,
         "model": model,
         "status": status,
+        "steps": int(steps),
+        "tool_calls": tool_calls or [],
+        "stop_reason": stop_reason,
         "retrieval_sec": round(float(retrieval_sec), 4),
         "generation_sec": round(float(generation_sec), 4),
         "total_sec": total_sec,
@@ -106,6 +114,7 @@ def summarize_metrics(log_path: Optional[Path] = None) -> Dict[str, Any]:
 
     return {
         "count": len(records),
+        "avg_steps": round(statistics.mean(r.get("steps", 1) for r in records), 2),
         "avg_total_sec": round(statistics.mean(totals), 3),
         "p95_total_sec": round(totals[p95_idx], 3),
         "avg_retrieval_sec": round(statistics.mean(r["retrieval_sec"] for r in records), 3),
