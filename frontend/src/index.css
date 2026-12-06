@@ -1,0 +1,242 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ChatGPT dark surfaces + Beautiful UI semantic token layer */
+:root,
+.dark {
+  --page: #171717;
+  --canvas: #212121;
+  --surface: #2a2a2a;
+  --inset: #1b1b1b;
+  --hover: #323232;
+  --hover-2: #3a3a3a;
+  --field: #2f2f2f;
+
+  --ink: #ececec;
+  --ink-2: #b4b4b4;
+  --ink-3: #8e8e8e;
+
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --line-soft: rgba(255, 255, 255, 0.05);
+
+  --accent: #4285f4;
+  --accent-ink: #a8c7fa;
+  --accent-tint: rgba(66, 133, 244, 0.16);
+
+  --green: #10a37f;
+  --green-tint: rgba(16, 163, 127, 0.16);
+  --orange: #f59e0b;
+  --orange-tint: rgba(245, 158, 11, 0.16);
+  --red: #f87171;
+  --red-tint: rgba(248, 113, 113, 0.16);
+
+  --shadow-hairline: 0 0 0 1px var(--line);
+  --shadow-btn: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 2px 10px rgba(0, 0, 0, 0.28);
+  --shadow-raised: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 4px 16px rgba(0, 0, 0, 0.34);
+  --shadow-overlay: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 12px 32px rgba(0, 0, 0, 0.5);
+  --shadow-inset-field: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+@theme inline {
+  --color-page: var(--page);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-inset: var(--inset);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-hover: var(--hover);
+  --color-hover-2: var(--hover-2);
+  --color-field: var(--field);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-tint: var(--accent-tint);
+  --color-green: var(--green);
+  --color-green-tint: var(--green-tint);
+  --color-orange: var(--orange);
+  --color-orange-tint: var(--orange-tint);
+  --color-red: var(--red);
+  --color-red-tint: var(--red-tint);
+
+  --shadow-hairline: var(--shadow-hairline);
+  --shadow-btn: var(--shadow-btn);
+  --shadow-inset-field: var(--shadow-inset-field);
+  --shadow-card: var(--shadow-card);
+  --shadow-raised: var(--shadow-raised);
+  --shadow-overlay: var(--shadow-overlay);
+
+  --font-sans: "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", ui-monospace, "SF Mono", Consolas, monospace;
+
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-card: 10px;
+  --radius-window: 14px;
+
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-link: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  html,
+  body {
+    color-scheme: dark;
+    background-color: var(--canvas);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  label:has(input),
+  a {
+    cursor: pointer;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.24);
+  }
+}
+
+/* Beautiful UI primitive utility classes */
+.primitive-card-pad { padding: 12px; }
+.primitive-card-bar { padding: 10px 12px; }
+.primitive-card-footer { padding: 10px; }
+
+.stream-tail {
+  filter: blur(1.4px);
+  -webkit-mask-image: linear-gradient(to right, oklch(0 0 0) 25%, oklch(0 0 0 / 0.25));
+  mask-image: linear-gradient(to right, oklch(0 0 0) 25%, oklch(0 0 0 / 0.25));
+}
+
+.stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  translate: 0 -0.5px;
+  border-radius: 1px;
+  background: var(--accent-ink);
+  vertical-align: text-bottom;
+  animation: caret-blink 1s step-end infinite;
+}
+
+.stream-caret.is-streaming {
+  animation: none;
+}
+
+/* Keyframes (Beautiful UI + Gemini/Antigravity gradients) */
+@keyframes shimmer-text {
+  from { background-position: 150% center; }
+  to { background-position: -50% center; }
+}
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes caret-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes geminiFlow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+@keyframes auroraDrift {
+  0% { transform: translate3d(-4%, -2%, 0) scale(1); opacity: 0.18; }
+  50% { transform: translate3d(4%, 2%, 0) scale(1.06); opacity: 0.28; }
+  100% { transform: translate3d(-4%, -2%, 0) scale(1); opacity: 0.18; }
+}
+
+.gemini-gradient {
+  background-image: linear-gradient(120deg, #4285f4, #9b72cb, #d96570, #56ccf2, #4285f4);
+  background-size: 260% 260%;
+  animation: geminiFlow 7s ease infinite;
+}
+
+.gemini-title-gradient {
+  background-image: linear-gradient(95deg, #ffffff 10%, #a8c7fa 45%, #d3aefb 72%, #f4a4ad 98%);
+  background-size: 200% auto;
+  animation: geminiFlow 10s ease infinite;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.ambient-aurora {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(66, 133, 244, 0.24) 0%,
+    rgba(155, 114, 203, 0.18) 38%,
+    rgba(217, 101, 112, 0.12) 68%,
+    transparent 75%
+  );
+  filter: blur(55px);
+  animation: auroraDrift 12s ease-in-out infinite;
+}
+
+.composer-glow {
+  padding: 1.5px;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.14);
+  transition: box-shadow 0.25s ease;
+}
+
+.composer-glow:focus-within,
+.composer-glow.is-streaming {
+  background-image: linear-gradient(120deg, #4285f4, #9b72cb, #d96570, #56ccf2, #4285f4);
+  background-size: 260% 260%;
+  animation: geminiFlow 4s ease infinite;
+  box-shadow: 0 0 28px rgba(66, 133, 244, 0.22), 0 0 42px rgba(155, 114, 203, 0.14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .stream-tail {
+    filter: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}

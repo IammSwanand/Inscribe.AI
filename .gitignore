@@ -30,3 +30,7 @@ eval/*real*
 Thumbs.db
 .vscode/
 .idea/
+
+# Frontend dependencies & build cache
+frontend/node_modules/
+*.tsbuildinfo
