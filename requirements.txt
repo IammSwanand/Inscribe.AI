@@ -19,3 +19,7 @@ python-dotenv
 streamlit-authenticator
 extra-streamlit-components
 schedule
+fastapi
+uvicorn[standard]
+python-multipart
+httpx
