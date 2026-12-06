@@ -5,7 +5,7 @@ import math
 import time
 from collections import Counter
 from pathlib import Path
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Iterator
 import chromadb
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import Chroma
@@ -20,6 +20,7 @@ from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from pydantic import Field, PrivateAttr
 from dotenv import load_dotenv
+from ingest import get_chroma_dir
 from telemetry import record_query_metric
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -131,10 +132,12 @@ class HybridRerankRetriever(BaseRetriever):
     use_reranker: bool = True
     min_top_rerank_score: float = -7.5
     tail_score_floor: float = -5.5
+    matter_id: Optional[str] = None
 
     _cached_count: int = PrivateAttr(default=-1)
     _cached_bm25: Optional[OkapiBM25] = PrivateAttr(default=None)
     _cached_docs: Dict[str, Tuple[str, Dict[str, Any]]] = PrivateAttr(default_factory=dict)
+    _all_have_matter_tag: bool = PrivateAttr(default=True)
 
     def _sync_corpus(self, collection) -> int:
         count = collection.count()
@@ -142,6 +145,7 @@ class HybridRerankRetriever(BaseRetriever):
             self._cached_count = 0
             self._cached_bm25 = None
             self._cached_docs = {}
+            self._all_have_matter_tag = True
             return 0
 
         if count != self._cached_count or self._cached_bm25 is None:
@@ -152,10 +156,14 @@ class HybridRerankRetriever(BaseRetriever):
 
             bm25_texts: List[str] = []
             doc_map: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+            all_tagged = True
             for cid, text, meta in zip(ids, documents, metadatas):
                 meta_dict = dict(meta) if meta else {}
+                if "matter_id" not in meta_dict:
+                    all_tagged = False
                 src = meta_dict.get("source_file", meta_dict.get("source", "Unknown Document"))
                 meta_dict.setdefault("source_file", src)
+                meta_dict.setdefault("matter_id", "default")
                 meta_dict.setdefault("page", meta_dict.get("page_number", 1))
                 doc_map[cid] = (text, meta_dict)
                 # Include source_file in BM25 text so document/party names boost exact matches
@@ -164,6 +172,7 @@ class HybridRerankRetriever(BaseRetriever):
             self._cached_docs = doc_map
             self._cached_bm25 = OkapiBM25(ids, bm25_texts)
             self._cached_count = count
+            self._all_have_matter_tag = all_tagged
         return count
 
     def _finalize_documents(
@@ -238,18 +247,29 @@ class HybridRerankRetriever(BaseRetriever):
         return final_docs
 
     def _resolve_filter(self, doc_filter: Optional[str]) -> Tuple[Optional[List[str]], Optional[set]]:
-        """Resolve exact or substring source_file filter into matching filenames and chunk IDs."""
+        """Resolve matter_id and optional source_file filter into matching filenames and chunk IDs."""
+        matter_items = [
+            (cid, meta)
+            for cid, (_, meta) in self._cached_docs.items()
+            if self.matter_id is None or meta.get("matter_id", "default") == self.matter_id
+        ]
+        if self.matter_id is not None and not matter_items:
+            return [], set()
+
         if not doc_filter or not doc_filter.strip():
-            return None, None
+            if self.matter_id is None:
+                return None, None
+            return None, {cid for cid, _ in matter_items}
+
         target = doc_filter.strip().lower()
-        all_sources = {meta.get("source_file", "") for _, meta in self._cached_docs.values()}
+        all_sources = {meta.get("source_file", "") for _, meta in matter_items}
         exact = [s for s in all_sources if s.lower() == target]
         matched = exact if exact else [s for s in all_sources if target in s.lower()]
         if not matched:
             return [], set()
         matched_set = set(matched)
         allowed_ids = {
-            cid for cid, (_, meta) in self._cached_docs.items()
+            cid for cid, meta in matter_items
             if meta.get("source_file", "") in matched_set
         }
         return matched, allowed_ids
@@ -267,7 +287,7 @@ class HybridRerankRetriever(BaseRetriever):
             return []
 
         matched_files, allowed_ids = self._resolve_filter(doc_filter)
-        if matched_files is not None and not matched_files:
+        if allowed_ids is not None and not allowed_ids:
             return []
 
         pool_size = len(allowed_ids) if allowed_ids is not None else total_docs
@@ -277,19 +297,33 @@ class HybridRerankRetriever(BaseRetriever):
         # 1a. Dense Vector Search
         query_embedding = get_embeddings().embed_query(query)
         n_vec = min(self.vector_k, pool_size)
+        where_clauses: List[Dict[str, Any]] = []
+        if self.matter_id is not None and (self.matter_id != "default" or self._all_have_matter_tag):
+            where_clauses.append({"matter_id": self.matter_id})
+        if matched_files:
+            where_clauses.append(
+                {"source_file": matched_files[0]}
+                if len(matched_files) == 1
+                else {"source_file": {"$in": matched_files}}
+            )
+
         query_kwargs: Dict[str, Any] = {
             "query_embeddings": [query_embedding],
             "n_results": n_vec,
             "include": ["documents", "metadatas"],
         }
-        if matched_files:
-            query_kwargs["where"] = (
-                {"source_file": matched_files[0]}
-                if len(matched_files) == 1
-                else {"source_file": {"$in": matched_files}}
-            )
+        if len(where_clauses) == 1:
+            query_kwargs["where"] = where_clauses[0]
+        elif len(where_clauses) > 1:
+            query_kwargs["where"] = {"$and": where_clauses}
+
         vec_results = collection.query(**query_kwargs)
-        vec_ids = vec_results.get("ids", [[]])[0]
+        raw_vec_ids = vec_results.get("ids", [[]])[0]
+        vec_ids = (
+            [cid for cid in raw_vec_ids if cid in allowed_ids]
+            if allowed_ids is not None
+            else raw_vec_ids
+        )
 
         # 1b. Sparse Keyword Search (BM25)
         bm25_hits = (
@@ -388,8 +422,9 @@ def get_retriever(
     rerank_top_n: int = 30,
     final_top_k: int = 5,
     use_reranker: bool = True,
+    matter_id: Optional[str] = None,
 ) -> HybridRerankRetriever:
-    chroma_dir = os.getenv("CHROMA_PERSIST_DIR", str(BASE_DIR / "chroma_db"))
+    chroma_dir = get_chroma_dir()
     return HybridRerankRetriever(
         chroma_dir=chroma_dir,
         collection_name=COLLECTION_NAME,
@@ -398,12 +433,16 @@ def get_retriever(
         rerank_top_n=rerank_top_n,
         final_top_k=final_top_k,
         use_reranker=use_reranker,
+        matter_id=matter_id,
     )
 
 
-def list_indexed_documents(chroma_dir: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Return all indexed source_file names with their page numbers and chunk counts."""
-    path = chroma_dir or os.getenv("CHROMA_PERSIST_DIR", str(BASE_DIR / "chroma_db"))
+def list_indexed_documents(
+    chroma_dir: Optional[str] = None,
+    matter_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Return indexed source_file names with page numbers and chunk counts (optionally scoped by matter_id)."""
+    path = chroma_dir or get_chroma_dir()
     client = chromadb.PersistentClient(path=path)
     if COLLECTION_NAME not in [c.name for c in client.list_collections()]:
         return []
@@ -413,9 +452,14 @@ def list_indexed_documents(chroma_dir: Optional[str] = None) -> List[Dict[str, A
     for meta in data.get("metadatas", []):
         if not meta:
             continue
+        doc_matter = meta.get("matter_id", "default")
+        if matter_id is not None and doc_matter != matter_id:
+            continue
         src = str(meta.get("source_file", "Unknown Document"))
         pg = int(meta.get("page", 1))
-        entry = by_file.setdefault(src, {"source_file": src, "pages": set(), "chunks": 0})
+        entry = by_file.setdefault(
+            src, {"source_file": src, "matter_id": doc_matter, "pages": set(), "chunks": 0}
+        )
         entry["pages"].add(pg)
         entry["chunks"] += 1
     out = []
@@ -423,6 +467,7 @@ def list_indexed_documents(chroma_dir: Optional[str] = None) -> List[Dict[str, A
         pages_sorted = sorted(by_file[src]["pages"])
         out.append({
             "source_file": src,
+            "matter_id": by_file[src]["matter_id"],
             "page_count": len(pages_sorted),
             "pages": pages_sorted,
             "chunk_count": by_file[src]["chunks"],
@@ -431,16 +476,19 @@ def list_indexed_documents(chroma_dir: Optional[str] = None) -> List[Dict[str, A
 
 
 def get_document_page(
-    source_file: str, page: int, chroma_dir: Optional[str] = None
+    source_file: str,
+    page: int,
+    chroma_dir: Optional[str] = None,
+    matter_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Reconstruct the full text of a specific (source_file, page) from ChromaDB chunks."""
-    path = chroma_dir or os.getenv("CHROMA_PERSIST_DIR", str(BASE_DIR / "chroma_db"))
+    path = chroma_dir or get_chroma_dir()
     client = chromadb.PersistentClient(path=path)
     if COLLECTION_NAME not in [c.name for c in client.list_collections()]:
         return {"source_file": source_file, "page": page, "found": False, "text": ""}
 
     collection = client.get_collection(name=COLLECTION_NAME)
-    docs_meta = list_indexed_documents(chroma_dir=path)
+    docs_meta = list_indexed_documents(chroma_dir=path, matter_id=matter_id)
     target_lower = source_file.strip().lower()
     matched_name = next((d["source_file"] for d in docs_meta if d["source_file"].lower() == target_lower), None)
     if matched_name is None:
@@ -454,10 +502,14 @@ def get_document_page(
     )
     raw_docs = res.get("documents", [])
     raw_metas = res.get("metadatas", [])
-    if not raw_docs:
+    filtered = [
+        (d, m) for d, m in zip(raw_docs, raw_metas)
+        if matter_id is None or (m or {}).get("matter_id", "default") == matter_id
+    ]
+    if not filtered:
         return {"source_file": matched_name, "page": int(page), "found": False, "text": ""}
 
-    items = sorted(zip(raw_docs, raw_metas), key=lambda x: int((x[1] or {}).get("chunk", 0)))
+    items = sorted(filtered, key=lambda x: int((x[1] or {}).get("chunk", 0)))
     seen_parents = set()
     blocks: List[str] = []
     for doc_text, meta in items:
@@ -593,12 +645,66 @@ def _format_context(docs: List[Document]) -> str:
     return "\n\n".join(formatted_chunks)
 
 
+def _extract_sources_summary(source_docs: List[Document]) -> List[Dict[str, Any]]:
+    seen = set()
+    sources_summary = []
+    for doc in source_docs:
+        src = doc.metadata.get("source_file", doc.metadata.get("source", "Unknown Document"))
+        pg = doc.metadata.get("page", 1)
+        key = (src, pg)
+        if key not in seen:
+            seen.add(key)
+            sources_summary.append({"source": src, "page": pg})
+    return sources_summary
+
+
+def _extract_msg_usage(msg) -> Dict[str, int]:
+    usage = getattr(msg, "usage_metadata", None) or {}
+    if not usage and hasattr(msg, "response_metadata"):
+        resp_meta = getattr(msg, "response_metadata", {}) or {}
+        usage = resp_meta.get("token_usage") or resp_meta.get("usage") or {}
+    return {
+        "input_tokens": int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0),
+        "output_tokens": int(usage.get("output_tokens") or usage.get("completion_tokens") or 0),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+    }
+
+
+def _build_shortcircuit_response(
+    model_name: str,
+    retrieval_sec: float,
+    status: str,
+    stop_reason: str,
+    matter_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    telemetry_rec = record_query_metric(
+        model=model_name,
+        retrieval_sec=retrieval_sec,
+        generation_sec=0.0,
+        input_tokens=0,
+        output_tokens=0,
+        total_tokens=0,
+        retrieved_chunks=0,
+        status=status,
+        stop_reason=stop_reason,
+        matter_id=matter_id,
+    )
+    return {
+        "result": "Not found in the documents.",
+        "sources": [],
+        "source_documents": [],
+        "citation_validation": {"valid_citations": [], "unverified_citations": [], "all_verified": True},
+        "metrics": telemetry_rec,
+    }
+
+
 def answer_query(
     query: str,
     model_name: Optional[str] = None,
     retriever: Optional[BaseRetriever] = None,
     llm: Optional[ChatGroq] = None,
     qa=None,
+    matter_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute Hybrid Retrieval + Cross-Encoder Reranking + Groq Synthesis with latency & token telemetry."""
     if qa is not None:
@@ -617,53 +723,24 @@ def answer_query(
         }
     else:
         clean_query, is_pure_injection = sanitize_query(query)
-        active_retriever = retriever or get_retriever()
+        active_retriever = retriever or get_retriever(matter_id=matter_id)
+        active_matter = matter_id if matter_id is not None else getattr(active_retriever, "matter_id", None)
         active_llm = llm or get_llm(model_name=model_name)
         active_model_name = getattr(active_llm, "model_name", model_name or DEFAULT_GROQ_MODEL)
 
         if is_pure_injection:
-            telemetry_rec = record_query_metric(
-                model=active_model_name,
-                retrieval_sec=0.0,
-                generation_sec=0.0,
-                input_tokens=0,
-                output_tokens=0,
-                total_tokens=0,
-                retrieved_chunks=0,
-                status="blocked_injection",
-                stop_reason="injection_blocked",
+            return _build_shortcircuit_response(
+                active_model_name, 0.0, "blocked_injection", "injection_blocked", matter_id=active_matter
             )
-            return {
-                "result": "Not found in the documents.",
-                "sources": [],
-                "source_documents": [],
-                "citation_validation": {"valid_citations": [], "unverified_citations": [], "all_verified": True},
-                "metrics": telemetry_rec,
-            }
 
         t_ret_start = time.perf_counter()
         source_docs = active_retriever.invoke(clean_query)
         retrieval_sec = time.perf_counter() - t_ret_start
 
         if not source_docs:
-            telemetry_rec = record_query_metric(
-                model=active_model_name,
-                retrieval_sec=retrieval_sec,
-                generation_sec=0.0,
-                input_tokens=0,
-                output_tokens=0,
-                total_tokens=0,
-                retrieved_chunks=0,
-                status="empty_or_cutoff",
-                stop_reason="rerank_cutoff",
+            return _build_shortcircuit_response(
+                active_model_name, retrieval_sec, "empty_or_cutoff", "rerank_cutoff", matter_id=active_matter
             )
-            return {
-                "result": "Not found in the documents.",
-                "sources": [],
-                "source_documents": [],
-                "citation_validation": {"valid_citations": [], "unverified_citations": [], "all_verified": True},
-                "metrics": telemetry_rec,
-            }
 
         context_str = _format_context(source_docs)
         prompt_text = CUSTOM_PROMPT.format(context=context_str, question=clean_query)
@@ -673,32 +750,21 @@ def answer_query(
         generation_sec = time.perf_counter() - t_gen_start
 
         answer_text = (ai_msg.content if hasattr(ai_msg, "content") else str(ai_msg)).strip()
-        usage = getattr(ai_msg, "usage_metadata", None) or {}
-        if not usage and hasattr(ai_msg, "response_metadata"):
-            usage = ai_msg.response_metadata.get("token_usage", {}) or {}
+        usage = _extract_msg_usage(ai_msg)
 
         metrics = record_query_metric(
             model=active_model_name,
             retrieval_sec=retrieval_sec,
             generation_sec=generation_sec,
-            input_tokens=usage.get("input_tokens") or usage.get("prompt_tokens"),
-            output_tokens=usage.get("output_tokens") or usage.get("completion_tokens"),
-            total_tokens=usage.get("total_tokens"),
+            input_tokens=usage["input_tokens"],
+            output_tokens=usage["output_tokens"],
+            total_tokens=usage["total_tokens"] or None,
             retrieved_chunks=len(source_docs),
             status="ok",
+            matter_id=active_matter,
         )
 
-    # Extract unique source files and pages retrieved
-    seen = set()
-    sources_summary = []
-    for doc in source_docs:
-        src = doc.metadata.get("source_file", doc.metadata.get("source", "Unknown Document"))
-        pg = doc.metadata.get("page", 1)
-        key = (src, pg)
-        if key not in seen:
-            seen.add(key)
-            sources_summary.append({"source": src, "page": pg})
-
+    sources_summary = _extract_sources_summary(source_docs)
     citation_validation = validate_citations(answer_text, source_docs)
 
     return {
@@ -708,3 +774,112 @@ def answer_query(
         "citation_validation": citation_validation,
         "metrics": metrics,
     }
+
+
+def stream_answer_query(
+    query: str,
+    model_name: Optional[str] = None,
+    retriever: Optional[BaseRetriever] = None,
+    llm: Optional[ChatGroq] = None,
+    matter_id: Optional[str] = None,
+) -> Iterator[Tuple[str, Dict[str, Any]]]:
+    """Stream Fixed Hybrid RAG execution as (event_name, payload) pairs for SSE."""
+    clean_query, is_pure_injection = sanitize_query(query)
+    active_retriever = retriever or get_retriever(matter_id=matter_id)
+    active_matter = matter_id if matter_id is not None else getattr(active_retriever, "matter_id", None)
+    active_llm = llm or get_llm(model_name=model_name)
+    active_model_name = getattr(active_llm, "model_name", model_name or DEFAULT_GROQ_MODEL)
+
+    if is_pure_injection:
+        res = _build_shortcircuit_response(
+            active_model_name, 0.0, "blocked_injection", "injection_blocked", matter_id=active_matter
+        )
+        yield ("sources", {"sources": []})
+        yield ("token", {"token": res["result"]})
+        yield ("metadata", {
+            "citation_validation": res["citation_validation"],
+            "metrics": res["metrics"],
+            "result": res["result"],
+            "source_documents": [],
+            "route_reason": "injection_blocked",
+        })
+        yield ("done", {"status": "blocked_injection"})
+        return
+
+    yield ("status", {"stage": "retrieving", "message": "Searching & reranking relevant passages..."})
+    t_ret_start = time.perf_counter()
+    source_docs = active_retriever.invoke(clean_query)
+    retrieval_sec = time.perf_counter() - t_ret_start
+    sources_summary = _extract_sources_summary(source_docs)
+    yield ("sources", {"sources": sources_summary})
+
+    if not source_docs:
+        res = _build_shortcircuit_response(
+            active_model_name, retrieval_sec, "empty_or_cutoff", "rerank_cutoff", matter_id=active_matter
+        )
+        yield ("token", {"token": res["result"]})
+        yield ("metadata", {
+            "citation_validation": res["citation_validation"],
+            "metrics": res["metrics"],
+            "result": res["result"],
+            "source_documents": [],
+            "route_reason": "rerank_cutoff",
+        })
+        yield ("done", {"status": "empty_or_cutoff"})
+        return
+
+    yield ("status", {"stage": "generating", "message": "Generating grounded answer..."})
+    context_str = _format_context(source_docs)
+    prompt_text = CUSTOM_PROMPT.format(context=context_str, question=clean_query)
+
+    t_gen_start = time.perf_counter()
+    chunks_text: List[str] = []
+    usage_totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    if hasattr(active_llm, "stream"):
+        for chunk in active_llm.stream(prompt_text):
+            delta = chunk.content if hasattr(chunk, "content") else str(chunk)
+            if delta:
+                chunks_text.append(delta)
+                yield ("token", {"token": delta})
+            chunk_usage = _extract_msg_usage(chunk)
+            for k in usage_totals:
+                if chunk_usage[k]:
+                    usage_totals[k] = max(usage_totals[k], chunk_usage[k])
+    else:
+        ai_msg = active_llm.invoke(prompt_text)
+        full_text = (ai_msg.content if hasattr(ai_msg, "content") else str(ai_msg)).strip()
+        if full_text:
+            chunks_text.append(full_text)
+            yield ("token", {"token": full_text})
+        usage_totals = _extract_msg_usage(ai_msg)
+
+    generation_sec = time.perf_counter() - t_gen_start
+    answer_text = "".join(chunks_text).strip() or "Not found in the documents."
+
+    # Fallback token estimate if streaming provider omits usage metadata
+    in_tok = usage_totals["input_tokens"] or max(1, len(prompt_text) // 4)
+    out_tok = usage_totals["output_tokens"] or max(1, len(answer_text) // 4)
+    tot_tok = usage_totals["total_tokens"] or (in_tok + out_tok)
+
+    metrics = record_query_metric(
+        model=active_model_name,
+        retrieval_sec=retrieval_sec,
+        generation_sec=generation_sec,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        total_tokens=tot_tok,
+        retrieved_chunks=len(source_docs),
+        status="ok",
+        matter_id=active_matter,
+    )
+    citation_validation = validate_citations(answer_text, source_docs)
+
+    yield ("metadata", {
+        "citation_validation": citation_validation,
+        "metrics": metrics,
+        "result": answer_text,
+        "sources": sources_summary,
+        "source_documents": source_docs,
+    })
+    yield ("done", {"status": "ok"})

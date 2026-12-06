@@ -46,6 +46,7 @@ def record_query_metric(
     steps: int = 1,
     tool_calls: Optional[list] = None,
     stop_reason: str = "single_pass",
+    matter_id: Optional[str] = None,
     log_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Build and persist a structured JSONL telemetry record for a single RAG query."""
@@ -60,6 +61,7 @@ def record_query_metric(
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "mode": mode,
         "model": model,
+        "matter_id": matter_id or "default",
         "status": status,
         "steps": int(steps),
         "tool_calls": tool_calls or [],
