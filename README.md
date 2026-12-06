@@ -10,10 +10,11 @@
 
 ## ✨ Core Features & Architecture
 
-* **🔀 Two-Stage Hybrid Retrieval + Reranking:** Combines ChromaDB dense vector search (`sentence-transformers/all-MiniLM-L6-v2`, normalized embeddings) with a legal-aware **Okapi BM25** keyword index via **Reciprocal Rank Fusion (RRF, k=60)**, followed by local **Cross-Encoder reranking** (`cross-encoder/ms-marco-MiniLM-L-6-v2`) and score-gated multi-document diversity.
+* **🔀 Two-Stage Hybrid Retrieval + Reranking:** Combines ChromaDB dense vector search (`sentence-transformers/all-MiniLM-L6-v2`, normalized embeddings) with a legal-aware **Okapi BM25** keyword index via **Reciprocal Rank Fusion (RRF, k=60)**, followed by local **Cross-Encoder reranking** (`cross-encoder/ms-marco-MiniLM-L-6-v2`), confidence cutoff/tail pruning, and score-gated multi-document diversity.
+* **🤖 Adaptive Router & Bounded Agentic RAG:** Routes single-document queries to the 1-shot Fixed Hybrid pipeline (`router.py`) and escalates multi-document comparisons or low-confidence misses to a bounded 5-step Groq tool-calling loop (`agent.py` with `list_documents`, `search_documents`, `get_page`).
 * **🧩 Small-to-Big (Parent-Child) Chunking:** Indexes precise **350-character child chunks** prefixed with document/page/section context headers for sharp retrieval, then expands matched hits to **1,200-character parent sections** for grounded LLM synthesis. Also supports `section_aware` and `recursive` strategies.
-* **📌 Deterministic Page-Level Citations:** Extracts per-page text (`pypdf` + `pdfminer` fallback for PDFs, page-break detection for DOCX) and enforces inline `[source_file, page X]` citations backed by a verified sources expander in the UI.
-* **📊 Query Observability:** Logs per-query retrieval latency, generation latency, token throughput (`tokens/sec`), and estimated cost (`USD`) to `logs/query_metrics.jsonl`.
+* **📌 Deterministic Citations & Guardrails:** Extracts per-page text (`pypdf`/`pdfminer`, DOCX page breaks), strips prompt-injection payloads (`sanitize_query`), enforces inline `[source_file, page X]` citations, and deterministically validates every cited page against retrieved chunks (`validate_citations`).
+* **📊 Query Observability:** Logs per-query mode, agent steps/tool calls, retrieval/generation latency, token throughput (`tokens/sec`), and estimated cost (`USD`) to `logs/query_metrics.jsonl`.
 * **🔒 Encryption & 7-Day Lifecycle Management:** Encrypts uploaded raw files with `Fernet` and runs a scheduled background purge (`scheduler.py`) removing ChromaDB chunks older than 7 days.
 
 ---
@@ -40,12 +41,13 @@ Evaluated on [eval/test_cases.json](eval/test_cases.json) across single-document
 
 To validate generalization beyond synthetic contracts, the pipeline was also benchmarked locally on a private corpus of two multi-page legal PDFs (61 pages total, 425 indexed chunks; source documents and logs excluded from Git):
 
-| Pipeline / Chunking Strategy | Recall@5 | Keyword Acc | LLM-Judge Acc | Faithfulness | Refusal Precision | Citations | Avg Latency |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Hybrid RRF + Cross-Encoder** (`recursive` 800/200, 28/28) | 81.5% | 78.6% | 60.7% | 75.0% | **100.0%** | 77.8% | **12.17s** *(0.53s ret)* |
-| **Hybrid RRF + Cross-Encoder** (`parent_child` 350 $\to$ 1200, 28/28) | 81.5% | **89.3%** | **82.1%** | **85.7%** | **100.0%** | **88.9%** | 12.21s *(0.95s ret)* |
+| Pipeline / Chunking Strategy | Recall@5 | Keyword Acc | LLM-Judge Acc | Faithfulness | Refusal Precision | Citations | Avg Latency | Avg Tokens |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Hybrid RRF + Cross-Encoder** (`recursive` 800/200, 28/28) | 81.5% | 78.6% | 60.7% | 75.0% | **100.0%** | 77.8% | 12.17s *(0.53s ret)* | 2,115.1 |
+| **Hybrid RRF + Cross-Encoder** (`parent_child` 350 $\to$ 1200, 28/28) | 81.5% | **89.3%** | **82.1%** | **85.7%** | **100.0%** | **88.9%** | 12.21s *(0.95s ret)* | **2,089.7** |
+| **Adaptive Router (`--auto`)** (`parent_child`, 28/28, avg 1.0 steps) | 81.5% | **89.3%** | 78.6% | **85.7%** | **100.0%** | **88.9%** | **11.54s** *(0.89s ret)* | 2,106.2 |
 
-*On the full 28/28 real-PDF evaluation, switching from fixed 800-char recursive chunking to Parent-Child (350 $\to$ 1,200 char) with contextual headers lifted LLM-Judge accuracy by **+21.4%** (60.7% $\to$ 82.1%), faithfulness by **+10.7%** (75.0% $\to$ 85.7%), and citation grounding by **+11.1%** (77.8% $\to$ 88.9%) with **100.0%** refusal precision.*
+*On the full 28/28 real-PDF evaluation, switching from fixed 800-char recursive chunking to Parent-Child (350 $\to$ 1,200 char) with contextual headers lifted LLM-Judge accuracy by **+21.4%** (60.7% $\to$ 82.1%), faithfulness by **+10.7%** (75.0% $\to$ 85.7%), and citation grounding by **+11.1%** (77.8% $\to$ 88.9%) with **100.0%** refusal precision. The Adaptive Router kept all 28 single-document queries on the fast 1-step path (`Avg Steps: 1.0`, `11.54s` latency, `$0.000317`/query) without false escalations.*
 
 ### Fixed Pipeline vs. Bounded Agentic RAG (30-Case Suite, `parent_child`)
 
@@ -69,10 +71,11 @@ Compared the 1-shot fixed pipeline (`search.py`) against a bounded 5-step Groq t
 
 | File / Component | Purpose |
 | :--- | :--- |
-| `app.py` | Streamlit UI with file upload, database reset, Agentic mode toggle, citations expander, and query telemetry panel. |
-| `agent.py` | Bounded 4–5 step Groq tool-calling agent (`list_documents`, `search_documents`, `get_page`) with sufficiency checks. |
+| `app.py` | Streamlit UI with file upload, database reset, Auto/Fixed/Agentic mode selector, citations validator, and query telemetry panel. |
+| `router.py` | Adaptive query router routing single-doc lookups to Fixed Hybrid and multi-doc/low-confidence queries to the Agentic loop. |
+| `agent.py` | Bounded 4–5 step Groq tool-calling agent (`list_documents`, `search_documents`, `get_page`) with sufficiency checks and round-robin interleaving. |
 | `ingest.py` | Per-page ingestion supporting `parent_child`, `section_aware`, and `recursive` chunking + `Fernet` encryption. |
-| `search.py` | `HybridRerankRetriever` (ChromaDB + `OkapiBM25` + RRF + `CrossEncoder`), document/page lookup helpers, and Groq synthesis. |
+| `search.py` | `HybridRerankRetriever` (ChromaDB + `OkapiBM25` + RRF + `CrossEncoder` + cutoff/pruning), `sanitize_query`, `validate_citations`, and Groq synthesis. |
 | `telemetry.py` | JSONL query latency, agent steps/tool calls, token throughput, and estimated cost logger + summary CLI. |
 | `utils.py` | Lazy `Fernet` encryption/decryption and page-aware PDF/DOCX/TXT parsers. |
 | `scheduler.py` | Background daemon purging ChromaDB chunks older than 7 days daily at 02:00. |
@@ -122,6 +125,9 @@ python scheduler.py
 ```bash
 # Run full fixed-pipeline evaluation with Parent-Child chunking
 python eval/evaluate.py --ingest --strategy parent_child --output eval/results_eval.json
+
+# Run Adaptive Router evaluation (Auto: Fixed for single-doc, Agentic for multi-doc/escalation)
+python eval/evaluate.py --ingest --strategy parent_child --auto --max-steps 5 --output eval/results_adaptive.json
 
 # Run bounded multi-step Agentic RAG evaluation
 python eval/evaluate.py --ingest --strategy parent_child --agentic --max-steps 5 --output eval/results_agentic.json

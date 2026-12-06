@@ -32,6 +32,7 @@ sys.path.insert(0, str(INSCRIBE_DIR))
 from ingest import ingest_file, get_client, COLLECTION_NAME
 from search import answer_query, get_retriever, get_llm
 from agent import answer_agent_query
+from router import answer_adaptive_query
 
 
 def _normalize_text(text: str) -> str:
@@ -134,6 +135,7 @@ def evaluate(
     model_name: str | None = None,
     retrieval_only: bool = False,
     agentic: bool = False,
+    auto_route: bool = False,
     max_steps: int = 5,
 ):
     """Run test cases through the RAG pipeline and measure metrics."""
@@ -147,9 +149,13 @@ def evaluate(
         raise RuntimeError("GROQ_API_KEY is missing. Set it in Inscribe.AI/.env before running evaluation.")
 
     mode_str = "retrieval_only" if retrieval_only else (
-        f"agentic(max_steps={max_steps}), judge={'ON' if use_judge else 'OFF'}"
-        if agentic
-        else f"fixed, judge={'ON' if use_judge else 'OFF'}"
+        f"adaptive(max_steps={max_steps}), judge={'ON' if use_judge else 'OFF'}"
+        if auto_route
+        else (
+            f"agentic(max_steps={max_steps}), judge={'ON' if use_judge else 'OFF'}"
+            if agentic
+            else f"fixed, judge={'ON' if use_judge else 'OFF'}"
+        )
     )
     print(f"🚀 Starting evaluation on {len(test_cases)} test cases ({mode_str})...\n")
     retriever = get_retriever()
@@ -196,7 +202,11 @@ def evaluate(
             metrics = {"retrieval_sec": round(latency, 3), "generation_sec": 0.0, "total_tokens": 0}
         else:
             try:
-                if agentic:
+                if auto_route:
+                    response = answer_adaptive_query(
+                        question, retriever=retriever, llm=llm, max_steps=max_steps
+                    )
+                elif agentic:
                     response = answer_agent_query(
                         question, retriever=retriever, llm=llm, max_steps=max_steps
                     )
@@ -357,7 +367,11 @@ def evaluate(
 
     summary = {
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "pipeline": "agentic_tool_calling_hybrid_rag" if agentic else "hybrid_bm25_vector_rrf_cross_encoder",
+        "pipeline": (
+            "adaptive_router_hybrid_rag"
+            if auto_route
+            else ("agentic_tool_calling_hybrid_rag" if agentic else "hybrid_bm25_vector_rrf_cross_encoder")
+        ),
         "total_test_cases": len(test_cases),
         "error_count": error_count,
         "retrieval_recall_at_5_pct": round(recall_at_5, 1),
@@ -426,7 +440,8 @@ def main():
     parser.add_argument("--strategy", default=None, choices=["recursive", "parent_child", "section_aware"], help="Chunking strategy for --ingest")
     parser.add_argument("--retrieval-only", action="store_true", help="Benchmark retrieval Recall@5 only (0 LLM tokens)")
     parser.add_argument("--agentic", action="store_true", help="Use bounded multi-step tool-calling agent (agent.py)")
-    parser.add_argument("--max-steps", type=int, default=5, help="Max tool-calling steps in agentic mode")
+    parser.add_argument("--auto", action="store_true", help="Use adaptive router (Fixed for single-doc, Agentic for multi-doc/escalation)")
+    parser.add_argument("--max-steps", type=int, default=5, help="Max tool-calling steps in agentic/adaptive mode")
     args = parser.parse_args()
 
     if args.ingest:
@@ -441,6 +456,7 @@ def main():
         model_name=args.model,
         retrieval_only=args.retrieval_only,
         agentic=args.agentic,
+        auto_route=args.auto,
         max_steps=args.max_steps,
     )
 

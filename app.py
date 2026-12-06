@@ -3,6 +3,7 @@ import streamlit as st
 from ingest import ingest_file
 from search import answer_query
 from agent import answer_agent_query
+from router import answer_adaptive_query
 import os
 from dotenv import load_dotenv
 import chromadb
@@ -69,9 +70,10 @@ if st.button("Clear all documents from the database"):
 # ---------------- Query Section ----------------
 st.header("Query")
 q = st.text_area("Ask a question about your ingested documents")
-use_agentic = st.checkbox(
-    "Agentic Mode (multi-step tool calling, best for multi-doc comparison)",
-    value=False,
+query_mode = st.radio(
+    "Retrieval Mode",
+    ["Auto (Adaptive Router)", "Fixed Hybrid (Fast)", "Agentic Loop (Multi-Step)"],
+    horizontal=True,
 )
 
 if st.button("Search"):
@@ -81,12 +83,23 @@ if st.button("Search"):
         if not GROQ_API_KEY:
             st.error("Set GROQ_API_KEY in .env to run retrieval + LLM")
         else:
-            with st.spinner("Agent researching..." if use_agentic else "Searching..."):
-                res = answer_agent_query(q) if use_agentic else answer_query(q)
+            with st.spinner("Researching..."):
+                if query_mode.startswith("Auto"):
+                    res = answer_adaptive_query(q)
+                elif query_mode.startswith("Agentic"):
+                    res = answer_agent_query(q)
+                else:
+                    res = answer_query(q)
 
             if isinstance(res, dict) and "result" in res:
                 st.markdown("### Answer")
                 st.write(res["result"])
+
+                cit_val = res.get("citation_validation") or {}
+                if cit_val.get("unverified_citations"):
+                    st.warning(
+                        f"⚠️ Unverified citations detected: {cit_val['unverified_citations']}"
+                    )
 
                 if res.get("sources"):
                     with st.expander("📚 Referenced Sources & Pages", expanded=True):
